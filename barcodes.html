@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>テスト用バーコード</title>
+<style>
+body{font:14px sans-serif;margin:12px;background:#fff;color:#000}
+h2{margin:20px 0 4px;border-bottom:2px solid #000}
+.grid{display:flex;flex-wrap:wrap;gap:28px}
+figure{margin:0;padding:14px 24px;border:1px dashed #bbb;text-align:center;break-inside:avoid}
+svg{display:block;margin:0 auto 4px}
+</style>
+<h1>テスト用バーコード（CODE39）</h1>
+<p>印刷するか、この画面を表示したままカメラで読みます。</p>
+<div id="list"></div>
+<script>
+// CODE39：n=細い、w=太い。黒白交互に9本
+const P = {'0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw','5':'wnnwwnnnn','6':'nnwwwnnnn','7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn',
+ 'A':'wnnnnwnnw','C':'wnwnnwnnn','I':'nnwnnwwnn','Q':'nnnnnnwww','V':'nwwnnnnnw','Y':'wwnnwnnnn','-':'nwnnnnwnw','*':'nwnnwnwnn'};
+function svg(text){
+  let x = 20, bars = '';
+  for (const ch of '*' + text + '*') {
+    [...P[ch]].forEach((k, i) => { const w = k === 'w' ? 6 : 2; if (i % 2 === 0) bars += `<rect x="${x}" y="0" width="${w}" height="70"/>`; x += w; });
+    x += 2;
+  }
+  return `<svg width="${x + 20}" height="70" viewBox="0 0 ${x + 20} 70">${bars}</svg>`;
+}
+const groups = [
+  ['受注番号', [['39316','テスト商品A×1、B×3']]],
+  ['商品', [['968589Y','テスト商品A'], ['968768V','テスト商品B'], ['967533I','テスト商品C'], ['963393C','テスト商品D']]],
+  ['棚', [['3-1',''], ['3-8',''], ['3-2','空の棚']]]
+];
+document.getElementById('list').innerHTML = groups.map(([t, items]) =>
+  `<h2>${t}</h2><div class="grid">${items.map(([c, n]) => `<figure>${svg(c)}<b>${c}</b><br>${n}</figure>`).join('')}</div>`).join('');
+</script>
+</html>
