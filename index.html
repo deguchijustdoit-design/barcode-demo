@@ -319,8 +319,8 @@ function orderFlow(mode){
     function draw(){
       let h = '';
       if (last) h += `<div class="banner ${last.cls}">${esc(last.text)}${last.sub ? `<small>${esc(last.sub)}</small>` : ''}</div>`;
-      if (missing) h += `<div class="card"><p>出荷指示書の印刷がまだか、送り状を先に出した伝票です。下で取り込んでから、もう一度読んでください。</p>
-        <a class="btn big" style="display:block;text-align:center;text-decoration:none" target="_blank" rel="noopener" href="${esc(server.importUrl)}">🔄 NEから最新を取り込む</a>
+      if (missing) h += `<div class="card"><p>${server.importUrl ? '出荷指示書の印刷がまだか、送り状を先に出した伝票です。下で取り込んでから、もう一度読んでください。' : 'テスト用のコピーに無い受注です（コピーを作った後の受注は入りません）。'}</p>
+        ${server.importUrl ? `<a class="btn big" style="display:block;text-align:center;text-decoration:none" target="_blank" rel="noopener" href="${esc(server.importUrl)}">🔄 NEから最新を取り込む</a>` : ''}
         <button class="btn big sec" style="margin-top:8px" data-n="retry">受注 ${esc(missing)} をもう一度開く</button></div>`;
       if (!order) h += `<div class="card" style="text-align:center"><div class="lbl">${isK ? '検品' : 'ピッキング'}する</div><div class="big-t">受注番号をスキャン</div></div>`;
       else {
