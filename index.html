@@ -144,40 +144,52 @@ function askToken(){
 }
 
 /* ---------- カメラ読み取り（画面を開いたら自動で開始・連続スキャン） ---------- */
+// 端末に読み取り機能が無いとき（iPhone など）だけ読み込む部品。版を固定し、改ざん検査（integrity）を付ける
+const POLYFILL = { src:'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/dist/iife/ponyfill.js',
+  sri:'sha384-SC+eeXw6D/wcY+7WXZ/FOrAewXC8KjstorLGl/wE/i/pnh5n3WzfaIuDyOHylAof' };
+const FORMATS = ['code_128','code_39','ean_13','ean_8','itf','codabar','qr_code','upc_a'];
+let detector = null;
+async function getDetector(){
+  if (detector) return detector;
+  let native = [];
+  try { if ('BarcodeDetector' in window) native = await window.BarcodeDetector.getSupportedFormats(); } catch(e){}
+  if (native.includes('code_39') && native.includes('code_128'))
+    return detector = new window.BarcodeDetector({ formats:FORMATS.filter(f => native.includes(f)) });
+  await loadScript(POLYFILL.src, POLYFILL.sri);
+  const d = new window.BarcodeDetectionAPI.BarcodeDetector({ formats:FORMATS });
+  await d.detect(document.createElement('canvas').getContext('2d').getImageData(0, 0, 8, 8));  // 本体が読み込めないときはここで失敗させる
+  return detector = d;
+}
 const Scanner = {
-  stream:null, timer:null, zx:null, last:'', lastAt:0, onCode:null, gen:0,
+  stream:null, timer:null, last:'', lastAt:0, onCode:null, gen:0,
   async start(box){
     this.stop(); const gen = this.gen;
     const video = box.querySelector('video'), msg = box.querySelector('.msg');
     box.classList.remove('off');
+    msg.hidden = false; msg.textContent = 'カメラを起動中…';
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('この環境ではカメラを使えません（https で開いてください）');
-      const formats = 'BarcodeDetector' in window ? await BarcodeDetector.getSupportedFormats() : [];
-      if (formats.includes('code_39') && formats.includes('code_128')) {
-        const det = new BarcodeDetector({ formats:formats.filter(f => ['code_128','code_39','ean_13','ean_8','itf','codabar','qr_code','upc_a'].includes(f)) });
-        this.stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720} }, audio:false });
-        if (gen !== this.gen) { this.stream?.getTracks().forEach(t => t.stop()); return; }
-        video.srcObject = this.stream; await video.play(); msg.hidden = true;
-        this.timer = setInterval(async () => {
-          if (video.readyState < 2) return;
-          try { const r = await det.detect(video); if (r.length) this.emit(r[0].rawValue); } catch(e){}
-        }, 120);
-      } else {
-        await loadScript('https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js');
-        const hints = new Map([[ZXing.DecodeHintType.TRY_HARDER, true]]);
-        this.zx = new ZXing.BrowserMultiFormatReader(hints, 120);
-        await this.zx.decodeFromConstraints({ video:{ facingMode:{ideal:'environment'}, width:{ideal:1280} }, audio:false }, video,
-          (res) => { if (res) this.emit(res.getText()); });
-        if (gen !== this.gen) return this.stop();
-        msg.hidden = true;
-      }
+      const stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080} }, audio:false });
+      if (gen !== this.gen) { stream.getTracks().forEach(t => t.stop()); return; }
+      this.stream = stream; video.srcObject = stream; await video.play();
+      const det = await getDetector();
+      if (gen !== this.gen) return;
+      msg.hidden = true;
+      const tick = async () => {
+        if (video.readyState >= 2) {
+          try { const r = await det.detect(video); if (gen === this.gen && r.length) this.emit(r[0].rawValue); } catch(e){}
+        }
+        if (gen === this.gen) this.timer = setTimeout(tick, 100);
+      };
+      tick();
     } catch(e){
+      if (gen !== this.gen) return;
+      this.stop();
       msg.hidden = false; msg.innerHTML = '<div>' + esc(e.message || 'カメラを開始できません') + '<br><button class="btn" style="margin-top:8px" data-act="camstart">カメラを開始</button></div>';
     }
   },
   stop(){
-    this.gen++; clearInterval(this.timer); this.timer = null;
-    try { this.zx && this.zx.reset(); } catch(e){} this.zx = null;
+    this.gen++; clearTimeout(this.timer); this.timer = null;
     if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; }
   },
   emit(code){
@@ -186,7 +198,7 @@ const Scanner = {
     this.last = code; this.lastAt = t; dispatch(code);
   }
 };
-function loadScript(src){ return new Promise((ok, ng) => { if (window.ZXing) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => ng(new Error('読み取り部品を読み込めません（通信を確認）')); document.head.appendChild(s); }); }
+function loadScript(src, sri){ return new Promise((ok, ng) => { const s = document.createElement('script'); s.src = src; s.integrity = sri; s.crossOrigin = 'anonymous'; s.onload = ok; s.onerror = () => { s.remove(); ng(new Error('読み取り部品を読み込めません（通信を確認）')); }; document.head.appendChild(s); }); }
 
 /* ---------- 画面の骨組み ---------- */
 let screenGen = 0, saving = false;
