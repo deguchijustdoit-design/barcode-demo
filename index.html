@@ -28,6 +28,7 @@ main{padding:12px;max-width:640px;margin:0 auto}
 .cam .frame{position:absolute;inset:22% 12%;border:3px solid rgba(255,255,255,.85);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.25);pointer-events:none}
 .cam .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;text-align:center;padding:12px;font-size:.95em}
 .cam .msg[hidden],.cam.off .msg{display:none}
+.cam .msg.hold{background:rgba(0,0,0,.6);font-weight:700}
 .cam.off{aspect-ratio:auto;height:48px}
 .cam.off video,.cam.off .frame{display:none}
 .camctl{position:absolute;right:8px;bottom:8px;display:flex;gap:6px}
@@ -149,6 +150,9 @@ const POLYFILL = { src:'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/dist
   sri:'sha384-SC+eeXw6D/wcY+7WXZ/FOrAewXC8KjstorLGl/wE/i/pnh5n3WzfaIuDyOHylAof' };
 const FORMATS = ['code_128','code_39','ean_13','ean_8','itf','codabar','qr_code','upc_a'];
 let detector = null;
+const COOLDOWN = 1000;  // 1つ読んだら、この時間はカメラの読み取りを休む
+/** 数量の入力中は読まない（data-hold の付いた欄が出ている間と、数量欄を触っている間） */
+const qtyEntry = () => !!document.querySelector('#view input[data-hold]') || !!document.activeElement?.matches('#view input[type=number]');
 async function getDetector(){
   if (detector) return detector;
   let native = [];
@@ -161,12 +165,12 @@ async function getDetector(){
   return detector = d;
 }
 const Scanner = {
-  stream:null, timer:null, last:'', lastAt:0, onCode:null, gen:0,
+  stream:null, timer:null, last:'', lastAt:0, readAt:0, held:false, onCode:null, gen:0,
   async start(box){
     this.stop(); const gen = this.gen;
     const video = box.querySelector('video'), msg = box.querySelector('.msg');
     box.classList.remove('off');
-    msg.hidden = false; msg.textContent = 'カメラを起動中…';
+    msg.hidden = false; msg.classList.remove('hold'); this.held = false; msg.textContent = 'カメラを起動中…';
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('この環境ではカメラを使えません（https で開いてください）');
       const stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080} }, audio:false });
@@ -176,8 +180,16 @@ const Scanner = {
       if (gen !== this.gen) return;
       msg.hidden = true;
       const tick = async () => {
-        if (video.readyState >= 2) {
-          try { const r = await det.detect(video); if (gen === this.gen && r.length) this.emit(r[0].rawValue); } catch(e){}
+        const hold = qtyEntry();
+        if (hold !== msg.classList.contains('hold')) {
+          msg.classList.toggle('hold', hold); msg.hidden = !hold;
+          msg.textContent = hold ? '数量を入力してください（読み取り停止中）' : '';
+        }
+        // 入力が終わった直後は、直前と同じバーコードを一度カメラから外すまで読まない
+        if (this.held && !hold) this.lastAt = Date.now();
+        this.held = hold;
+        if (!hold && video.readyState >= 2) {
+          try { const r = await det.detect(video); if (gen === this.gen && !qtyEntry() && r.length) this.emit(r[0].rawValue); } catch(e){}
         }
         if (gen === this.gen) this.timer = setTimeout(tick, 100);
       };
@@ -195,7 +207,8 @@ const Scanner = {
   emit(code){
     code = String(code).trim(); const t = Date.now();
     if (!code || (code === this.last && t - this.lastAt < 2000)) { this.lastAt = t; return; }  // 同じコードは2秒間無視
-    this.last = code; this.lastAt = t; dispatch(code);
+    if (t - this.readAt < COOLDOWN) return;
+    this.last = code; this.lastAt = this.readAt = t; dispatch(code);
   }
 };
 function loadScript(src, sri){ return new Promise((ok, ng) => { const s = document.createElement('script'); s.src = src; s.integrity = sri; s.crossOrigin = 'anonymous'; s.onload = ok; s.onerror = () => { s.remove(); ng(new Error('読み取り部品を読み込めません（通信を確認）')); }; document.head.appendChild(s); }); }
@@ -312,7 +325,7 @@ function orderFlow(mode){
       if (!order) h += `<div class="card" style="text-align:center"><div class="lbl">${isK ? '検品' : 'ピッキング'}する</div><div class="big-t">受注番号をスキャン</div></div>`;
       else {
         if (ask) h += `<div class="card" style="border:3px solid var(--warn)"><b>${esc(ask.line.name)}</b><div class="big-t">指示 ${ask.line.qty} 個</div>
-          <div class="row" style="margin:10px 0"><span>数えた数</span><input type="number" id="q" min="1" inputmode="numeric" data-enter="qty"></div>
+          <div class="row" style="margin:10px 0"><span>数えた数</span><input type="number" id="q" min="1" inputmode="numeric" data-enter="qty" data-hold></div>
           <div class="row"><button class="btn big ok" data-n="qty">確定</button><button class="btn sec" data-n="noqty">やめる</button></div></div>`;
         const next = !isK && lines.find(l => !l.picked);
         if (next) h += `<div class="card" style="border:3px solid var(--main)"><div class="lbl">次に取る棚</div><div class="big-t">${esc(shelfText(next))}</div>
@@ -407,7 +420,7 @@ function registerScreen(){
       if (shelf) {
         h += `<label class="card row"><input type="checkbox" id="auto" ${auto ? 'checked' : ''}> スキャンごとに1個ずつ自動登録</label>`;
         if (item) h += `<div class="card"><div class="lbl">商品</div><div class="big-t">${esc(item.code)}</div><div>${esc(item.name)}</div>
-          <div class="row" style="margin:10px 0"><span>数量</span><input type="number" id="q" value="${item.qty}" min="1" inputmode="numeric"></div>
+          <div class="row" style="margin:10px 0"><span>数量</span><input type="number" id="q" data-hold value="${item.qty}" min="1" inputmode="numeric"></div>
           <div class="row"><button class="btn big ok" data-r="ok">登録する</button><button class="btn sec" data-r="cancel">やめる</button></div></div>`;
       }
       $('#view').innerHTML = h;
@@ -447,7 +460,7 @@ function moveScreen(){
         <div class="lbl" style="margin-top:8px">商品</div><div class="big-t">${item ? esc(item.code) : '—'}</div><div>${item ? esc(item.name) + '（この棚に ' + have + '個）' : ''}</div>
         <div class="lbl" style="margin-top:8px">移動先</div><div class="big-t">${to ? esc(to) : '—'}</div></div>`;
       if (item && !to) h += `<div class="card"><div class="row" style="margin-bottom:10px"><span>数量</span><input type="number" id="oq" value="1" min="1" max="${have}" inputmode="numeric"></div><button class="btn big ng" data-m="out">移動せず出庫する</button></div>`;
-      if (to) h += `<div class="card"><div class="row" style="margin-bottom:10px"><span>数量</span><input type="number" id="q" value="1" min="1" max="${have}" inputmode="numeric"></div><button class="btn big ok" data-m="ok">移動する</button></div>`;
+      if (to) h += `<div class="card"><div class="row" style="margin-bottom:10px"><span>数量</span><input type="number" id="q" data-hold value="1" min="1" max="${have}" inputmode="numeric"></div><button class="btn big ok" data-m="ok">移動する</button></div>`;
       if (from) h += `<button class="btn big sec" data-m="reset">最初からやり直す</button>`;
       $('#view').innerHTML = h; bindScan(onCode);
       document.querySelectorAll('[data-m]').forEach(b => b.onclick = { reset: () => { from = item = to = null; draw(); }, out, ok: commit }[b.dataset.m]);
