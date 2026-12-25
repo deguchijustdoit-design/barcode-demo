@@ -492,25 +492,44 @@ function moveScreen(){
 /* ---------- 棚卸し ---------- */
 function stocktakeScreen(){
   go(() => {
-    let shelf = null, book = {}, cnt = {}, names = {};
+    let shelf = null, book = {}, cnt = {}, names = {}, peek = null;
+    const smile = {};  // コード(小文字) → 理論在庫。null=読み込み中、undefined=未取得、'-'=データに無い
+    let source = '';
     const gen = screenGen;
+    const PRODUCT = /^\d{6}[a-z]$/i;
+    const smileText = k => smile[k] === null ? '確認中…' : smile[k] === undefined ? '取得できません' : smile[k] === '-' ? 'データなし' : smile[k] + '個';
+    async function loadSmile(keys){
+      const need = keys.filter(k => smile[k] === undefined);
+      if (!need.length) return;
+      need.forEach(k => smile[k] = null); draw();
+      try {
+        for (let i = 0; i < need.length; i += 500) {   // サーバーは1回500件まで
+          const part = need.slice(i, i + 500), r = await api('smileStock', { codes: part });
+          source = r.source; part.forEach(k => smile[k] = r.stock[k.replace(/\+/g, '')] ?? '-');
+        }
+      }
+      catch(e){ need.forEach(k => { if (smile[k] === null) delete smile[k]; }); toast(e.message); }
+      draw();
+    }
     function draw(){
       if (gen !== screenGen) return;
       let h = '';
       h += `<div class="card"><div class="lbl">棚</div><div class="row"><div class="big-t" style="flex:1">${shelf ? esc(shelf) : '棚をスキャン'}</div>${shelf ? '<button class="btn sec" data-t="reset">やり直す</button>' : ''}</div></div>`;
+      if (!shelf && peek) h += `<div class="card"><div class="lbl">商品</div><div class="big-t">${esc(peek.code)}</div><div>${esc(names[peek.k] || '')}</div>
+        <div class="lbl" style="margin-top:8px">スマイル理論在庫${source ? '（' + esc(source) + '）' : ''}</div><div class="big-t">${esc(smileText(peek.k))}</div></div>`;
       if (shelf) {
         const keys = [...new Set([...Object.keys(book), ...Object.keys(cnt)])];
         h += `<div class="card">` + (keys.length ? keys.map(k => {
           const b = book[k]?.qty || 0, c = cnt[k]?.n || 0, d = c - b, nm = book[k]?.name || names[k] || '', code = book[k]?.code || cnt[k].code;
-          return `<div class="line"><div class="nm"><b>${esc(code)}</b><span>${esc(nm)} ／ 帳簿 ${b}</span></div>
+          return `<div class="line"><div class="nm"><b>${esc(code)}</b><span>${esc(nm)} ／ 帳簿 ${b}</span><span style="display:block">スマイル理論 <b style="display:inline">${esc(smileText(k))}</b></span></div>
             <div class="row"><button class="btn sec" data-d="-1" data-k="${esc(k)}">−</button><div class="qt" style="min-width:2em;text-align:center">${c}</div><button class="btn sec" data-d="1" data-k="${esc(k)}">＋</button></div>
             <div class="${d > 0 ? 'diff-up' : d < 0 ? 'diff-dn' : 'muted'}" style="width:3em;text-align:right">${d > 0 ? '+' + d : d < 0 ? d : '一致'}</div></div>`;
-        }).join('') : '<div class="muted">商品をスキャンして数えます（1回スキャン＝1個）</div>') + `</div>
+        }).join('') : '<div class="muted">商品をスキャンして数えます（1回スキャン＝1個）</div>') + (source ? `<div class="muted">スマイル理論は全体の在庫です（${esc(source)}）</div>` : '') + `</div>
         <button class="btn big ok" data-t="commit">棚卸しを確定する</button>`;
       }
       $('#view').innerHTML = h; bindScan(onCode);
       document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { const k = b.dataset.k; cnt[k] = cnt[k] || { code: book[k]?.code, n:0 }; cnt[k].n = Math.max(0, cnt[k].n + Number(b.dataset.d)); draw(); });
-      document.querySelectorAll('[data-t]').forEach(b => b.onclick = b.dataset.t === 'reset' ? () => { shelf = null; book = {}; cnt = {}; draw(); } : confirmCommit);
+      document.querySelectorAll('[data-t]').forEach(b => b.onclick = b.dataset.t === 'reset' ? () => { shelf = null; peek = null; book = {}; cnt = {}; draw(); } : confirmCommit);
     }
     function confirmCommit(){
       const d = dialog(`<h3 style="margin-top:0">${esc(shelf)} の棚卸しを確定</h3><p class="muted">数えた結果は棚卸しワークに残ります。</p>
@@ -530,13 +549,18 @@ function stocktakeScreen(){
     }
     async function onCode(code){
       if (!shelf) {
-        try { const r = await api('shelfStock', { shelf: code }); shelf = code; book = {}; cnt = {}; r.items.forEach(i => book[i.code.toLowerCase()] = i); beep('ok'); draw(); }
+        if (PRODUCT.test(code)) {   // 棚を読む前に商品を読んだら、理論在庫だけ見せる
+          const k = code.toLowerCase(); peek = { code, k }; beep('ok'); draw();
+          if (!names[k]) api('itemName', { code }).then(r => { names[k] = r.name; draw(); }).catch(() => {});
+          return loadSmile([k]);
+        }
+        try { const r = await api('shelfStock', { shelf: code }); shelf = code; peek = null; book = {}; cnt = {}; r.items.forEach(i => book[i.code.toLowerCase()] = i); beep('ok'); draw(); loadSmile(Object.keys(book)); }
         catch(e){ beep('ng'); toast(e.message); }
         return;
       }
       const k = code.toLowerCase();
       cnt[k] = cnt[k] || { code: book[k]?.code || code, n:0 }; cnt[k].n++;
-      beep(book[k] ? 'ok' : 'warn'); draw();
+      beep(book[k] ? 'ok' : 'warn'); draw(); loadSmile([k]);
       if (!book[k] && !names[k]) api('itemName', { code }).then(r => { names[k] = r.name; draw(); }).catch(() => {});
     }
     draw();
@@ -570,6 +594,7 @@ async function mock(a, p){
   if (a === 'kenpinCancel' || a === 'pickCancel') { const l = L.find(x => x.id === p.lineId); l[a === 'kenpinCancel' ? 'done' : 'picked'] = false; return view(); }
   if (a === 'stockSearch') { const q = p.q.toLowerCase(); const items = demo.stock.filter(s => same(s.code, q) || s.name.toLowerCase().includes(q)); return { ok:true, items, name: items[0]?.name || '' }; }
   if (a === 'itemName') return { ok:true, name: demo.stock.find(s => same(s.code, p.code))?.name || '' };
+  if (a === 'smileStock') return { ok:true, source:'スマイルデータ（見本）', stock: Object.fromEntries(p.codes.map(c => [c, c.length * 2])) };
   if (a === 'shelfStock') return { ok:true, items: demo.stock.filter(s => same(s.shelf, p.shelf)) };
   if (a === 'stockRegister') return { ok:true, name:'', now:p.qty };
   if (a === 'stocktakeCommit') return { ok:true, diffs:[], updated:p.updateMaster };
